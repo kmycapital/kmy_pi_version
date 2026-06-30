@@ -1,0 +1,113 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Microsoft.Extensions.Caching.Memory;
+using KMY.Api.DTOs;
+
+namespace KMY.Api.Services;
+
+public class PythonBridgeService
+{
+    private readonly IMemoryCache _cache;
+    private readonly ILogger<PythonBridgeService> _log;
+    private readonly string _pythonPath;
+    private readonly string _scriptPath;
+    private readonly string _calendarScriptPath;
+
+    public PythonBridgeService(IMemoryCache cache, ILogger<PythonBridgeService> log, IConfiguration cfg)
+    {
+        _cache              = cache;
+        _log                = log;
+        _pythonPath         = cfg["Python:Executable"]          ?? "python3";
+        _scriptPath         = cfg["Python:ScriptPath"]          ?? "/opt/kmy/kmy-platform/backend/quant/engine.py";
+        _calendarScriptPath = cfg["Python:CalendarScriptPath"]  ?? "/opt/kmy/kmy-platform/backend/quant/calendar_engine.py";
+    }
+
+    // ── Terminal signals ──────────────────────────────────────────────────────
+    public async Task<SignalResponse> RunSignalsAsync(SignalRequest req, CancellationToken ct = default)
+    {
+        var cacheKey = $"signals:{req.Ticker}:{req.StartDate}:{req.MomLookback}:{req.MomSkip}:{req.MaWindow}:{req.WMom:F2}:{req.WSi:F2}:{req.WEy:F2}:{req.WGp:F2}:{req.Threshold}:{req.IcWindow}";
+
+        if (_cache.TryGetValue(cacheKey, out SignalResponse? cached) && cached is not null)
+            return cached;
+
+        var reqJson = JsonSerializer.Serialize(req, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower });
+        var result  = await RunPythonAsync(_scriptPath, reqJson, ct);
+
+        var response = JsonSerializer.Deserialize<SignalResponse>(result,
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower })
+            ?? throw new InvalidOperationException("Empty response from quant engine");
+
+        _cache.Set(cacheKey, response, TimeSpan.FromHours(24));
+        return response;
+    }
+
+    // ── Calendar earnings ─────────────────────────────────────────────────────
+    public async Task<List<CalendarEventDto>> RunCalendarAsync(int year, int month, CancellationToken ct = default)
+    {
+        var cacheKey = $"calendar_py:{year}:{month}";
+        if (_cache.TryGetValue(cacheKey, out List<CalendarEventDto>? cached) && cached is not null)
+            return cached;
+
+        var reqJson = JsonSerializer.Serialize(new { year, month });
+        var result  = await RunPythonAsync(_calendarScriptPath, reqJson, ct);
+
+        var raw = JsonSerializer.Deserialize<List<JsonElement>>(result) ?? [];
+        var events = raw.Select(e => new CalendarEventDto(
+            Id:         e.TryGetProperty("id",          out var id)          ? id.GetString()!        : "",
+            Date:       e.TryGetProperty("date",        out var d)           ? d.GetString()!         : "",
+            Time:       e.TryGetProperty("time",        out var t)           ? t.GetString()!         : "TBD",
+            TimeUtc:    e.TryGetProperty("time_utc",    out var tu)          ? tu.GetString()         : null,
+            Type:       "earnings",
+            Impact:     e.TryGetProperty("impact",      out var imp)         ? imp.GetString()!       : "med",
+            Title:      e.TryGetProperty("title",       out var tit)         ? tit.GetString()!       : "",
+            Country:    e.TryGetProperty("country",     out var co)          ? co.GetString()         : "US",
+            Ticker:     e.TryGetProperty("ticker",      out var tk)          ? tk.GetString()         : null,
+            Name:       e.TryGetProperty("name",        out var nm)          ? nm.GetString()         : null,
+            Sector:     e.TryGetProperty("sector",      out var sec)         ? sec.GetString()        : null,
+            Currency:   e.TryGetProperty("currency",    out var cur)         ? cur.GetString()        : "USD",
+            EpsEst:     e.TryGetProperty("eps_est",     out var ee) && ee.ValueKind != JsonValueKind.Null ? ee.GetString() : null,
+            EpsPrev:    null,
+            RevEst:     e.TryGetProperty("rev_est",     out var re) && re.ValueKind != JsonValueKind.Null ? re.GetString() : null,
+            Announced:  e.TryGetProperty("announced",   out var ann)         ? ann.GetBoolean()       : false,
+            EpsActual:  null, RevActual: null, Beat: null,
+            FilingUrl:  e.TryGetProperty("filing_url",  out var fu)          ? fu.GetString()         : null,
+            StreamUrl:  null,
+            Category:   null, Desc: null, Prev: null,
+            Est:        e.TryGetProperty("est",         out var est) && est.ValueKind != JsonValueKind.Null ? est.GetString() : null,
+            Actual:     null
+        )).ToList();
+
+        _cache.Set(cacheKey, events, TimeSpan.FromHours(6));
+        return events;
+    }
+
+    // ── Shared Python runner ──────────────────────────────────────────────────
+    private async Task<string> RunPythonAsync(string scriptPath, string stdinData, CancellationToken ct)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName               = _pythonPath,
+            Arguments              = $"\"{scriptPath}\"",
+            RedirectStandardInput  = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError  = true,
+            UseShellExecute        = false,
+            CreateNoWindow         = true,
+        };
+
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start Python");
+        await proc.StandardInput.WriteLineAsync(stdinData);
+        proc.StandardInput.Close();
+
+        var stdout = await proc.StandardOutput.ReadToEndAsync(ct);
+        var stderr = await proc.StandardError.ReadToEndAsync(ct);
+        await proc.WaitForExitAsync(ct);
+
+        if (proc.ExitCode != 0)
+        {
+            _log.LogError("Python error [{Script}]: {Err}", scriptPath, stderr);
+            throw new InvalidOperationException($"Calendar engine failed: {stderr}");
+        }
+        return stdout;
+    }
+}

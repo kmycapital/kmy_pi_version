@@ -1,0 +1,32 @@
+# Next.js build output
+frontend/.next/
+frontend/node_modules/
+frontend/out/
+
+# .NET build output
+backend/KMY.Api/bin/
+backend/KMY.Api/obj/
+
+# Python virtualenv and cache
+backend/KMY.Api/myenv/
+backend/quant/__pycache__/
+__pycache__/
+*.pyc
+*.pyo
+
+# Secrets - never commit these
+.env
+backend/KMY.Api/appsettings.json
+*.pem
+*.json.bak
+
+# Cloudflare tunnel credentials - never commit
+*.cloudflared/
+
+# OS
+.DS_Store
+Thumbs.db
+frontend/cloudflared.deb
+dotnet-install.sh
+frontend/cloudflared.deb
+dotnet-install.sh
