@@ -1,0 +1,14 @@
+# ════════════════════════════════════════════════════════════════
+# /etc/systemd/system/kmy-calendar-prefetch.timer
+# Runs the calendar prefetch once a day (and soon after boot if a run was missed)
+# ════════════════════════════════════════════════════════════════
+[Unit]
+Description=Daily KMY Capital calendar earnings prefetch
+
+[Timer]
+OnCalendar=*-*-* 05:30:00
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

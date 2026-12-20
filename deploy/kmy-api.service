@@ -1,0 +1,25 @@
+# ════════════════════════════════════════════════════════════════
+# /etc/systemd/system/kmy-api.service
+# Runs the .NET backend on port 5000
+# ════════════════════════════════════════════════════════════════
+[Unit]
+Description=KMY Capital .NET API
+After=network.target
+
+[Service]
+Type=simple
+User=rasp
+WorkingDirectory=/home/rasp/kmy/backend/KMY.Api
+ExecStart=/home/rasp/.dotnet/dotnet /home/rasp/kmy/backend/KMY.Api/bin/Release/net8.0/KMY.Api.dll
+Restart=always
+RestartSec=10
+Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=ASPNETCORE_URLS=http://0.0.0.0:5000
+EnvironmentFile=/home/rasp/kmy/.env
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=kmy-api
+
+[Install]
+WantedBy=multi-user.target

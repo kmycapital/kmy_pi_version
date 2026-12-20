@@ -1,0 +1,19 @@
+# ════════════════════════════════════════════════════════════════
+# /etc/systemd/system/kmy-calendar-prefetch.service
+# Refreshes backend/quant/calendar_cache.json (earnings, current month ± 2)
+# Triggered daily by kmy-calendar-prefetch.timer
+# ════════════════════════════════════════════════════════════════
+[Unit]
+Description=KMY Capital calendar earnings prefetch
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=rasp
+WorkingDirectory=/home/rasp/kmy/backend/quant
+ExecStart=/home/rasp/kmy/backend/KMY.Api/myenv/bin/python /home/rasp/kmy/backend/quant/calendar_prefetch.py --window 2
+Nice=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=kmy-calendar-prefetch
