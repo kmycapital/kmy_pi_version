@@ -1,6 +1,6 @@
 # KMY Capital Financial Research Platform
 
-A full-stack financial research platform built with Next.js (frontend) + .NET 8 (API) + Python (quant engine), self-hosted on a Raspberry Pi 5.
+A full-stack financial research platform built with Next.js (frontend) + .NET 10 (API) + Python (quant engine), self-hosted on a Raspberry Pi 5.
 
 ## Stack
 

@@ -10,11 +10,38 @@ After=network.target
 Type=simple
 User=rasp
 WorkingDirectory=/home/rasp/kmy/frontend
-ExecStart=/usr/bin/npx next start -p 3000
+ExecStart=/usr/bin/npx next start -H 127.0.0.1 -p 3000
 Restart=always
 RestartSec=10
 Environment=NODE_ENV=production
 Environment=PORT=3000
+Environment=HOSTNAME=127.0.0.1
+Environment=NEXT_TELEMETRY_DISABLED=1
+
+# ── Sandboxing ─────────────────────────────────────────────────────────────
+# If the app is ever compromised, the attacker can't gain root, can't write to
+# system folders, and can't see other users' files or hardware.
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+UMask=0027
+MemoryMax=1G
+TasksMax=256
 
 StandardOutput=journal
 StandardError=journal

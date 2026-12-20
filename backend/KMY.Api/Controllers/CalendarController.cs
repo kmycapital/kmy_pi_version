@@ -76,6 +76,9 @@ public class CalendarController : ControllerBase
     [ProducesResponseType<List<CalendarEventDto>>(200)]
     public async Task<IActionResult> GetEarnings(string ticker, CancellationToken ct)
     {
+        if (!InputRules.IsValidTicker(ticker))
+            return BadRequest(new { message = "Invalid ticker" });
+
         var today  = DateTime.UtcNow;
         // Every month in the rolling window (current ± WindowMonths)
         var w      = _svc.WindowMonths;

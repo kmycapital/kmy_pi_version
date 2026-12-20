@@ -92,7 +92,7 @@ public class CalendarService
             .GroupBy(e => e.Id).Select(g => g.First()) // deduplicate
             .OrderBy(e => e.Date).ThenBy(e => e.TimeUtc ?? "").ToList();
 
-        _cache.Set(cacheKey, all, TimeSpan.FromHours(2));
+        _cache.Set(cacheKey, all, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(2) });
         return all;
     }
 

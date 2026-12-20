@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using KMY.Api.DTOs;
 using KMY.Api.Services;
 
@@ -10,11 +11,13 @@ public class TerminalController : ControllerBase
 {
     private readonly TerminalService _svc;
     private readonly ILogger<TerminalController> _log;
+    private readonly IHttpClientFactory _http;
 
-    public TerminalController(TerminalService svc, ILogger<TerminalController> log)
+    public TerminalController(TerminalService svc, ILogger<TerminalController> log, IHttpClientFactory http)
     {
-        _svc = svc;
-        _log = log;
+        _svc  = svc;
+        _log  = log;
+        _http = http;
     }
 
     /// <summary>
@@ -22,23 +25,33 @@ public class TerminalController : ControllerBase
     /// Cached 24h per unique parameter set.
     /// </summary>
     [HttpPost("signals")]
+    [EnableRateLimiting("signals")]
     [ProducesResponseType<SignalResponse>(200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(500)]
     public async Task<IActionResult> GetSignals([FromBody] SignalRequest req, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(req.Ticker))
-            return BadRequest(new { message = "Ticker is required" });
+        if (InputRules.CheckSignalRequest(req) is { } problem)
+            return BadRequest(new { message = problem });
 
         try
         {
             var result = await _svc.GetSignalsAsync(req, ct);
             return Ok(result);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return StatusCode(499);
+        }
+        catch (ServerBusyException)
+        {
+            return StatusCode(503, new { message = "The analysis engine is busy. Please try again in a minute." });
+        }
         catch (Exception ex)
         {
+            // Details go to the journal only; visitors get a generic message.
             _log.LogError(ex, "Signal calculation failed for {Ticker}", req.Ticker);
-            return StatusCode(500, new { message = $"Analysis failed: {ex.Message}" });
+            return StatusCode(500, new { message = "Analysis failed. Check the ticker and try again." });
         }
     }
 
@@ -46,16 +59,19 @@ public class TerminalController : ControllerBase
     /// Get live quote for a ticker (no caching — real-time price).
     /// </summary>
     [HttpGet("quote/{ticker}")]
+    [EnableRateLimiting("quote")]
     [ProducesResponseType<QuoteDto>(200)]
     public async Task<IActionResult> GetQuote(string ticker, CancellationToken ct)
     {
         // Lightweight quote via Yahoo Finance summary endpoint
         // Called separately from signals for real-time price updates
+        if (!InputRules.IsValidTicker(ticker))
+            return BadRequest(new { message = "Invalid ticker" });
+
         try
         {
-            using var http = new HttpClient();
-            http.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0");
-            var url  = $"https://query1.finance.yahoo.com/v8/finance/chart/{ticker.ToUpper()}?interval=1d&range=2d";
+            var http = _http.CreateClient("yahoo");
+            var url  = $"https://query1.finance.yahoo.com/v8/finance/chart/{Uri.EscapeDataString(ticker.ToUpperInvariant())}?interval=1d&range=2d";
             var resp = await http.GetStringAsync(url, ct);
             var doc  = System.Text.Json.JsonDocument.Parse(resp);
 
@@ -78,7 +94,7 @@ public class TerminalController : ControllerBase
         catch (Exception ex)
         {
             _log.LogWarning(ex, "Quote fetch failed for {Ticker}", ticker);
-            return StatusCode(500, new { message = $"Quote failed: {ex.Message}" });
+            return StatusCode(502, new { message = "Quote unavailable" });
         }
     }
 }

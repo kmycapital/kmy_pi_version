@@ -5,8 +5,20 @@ using KMY.Api.DTOs;
 
 namespace KMY.Api.Services;
 
+/// <summary>Thrown when every Python worker slot is in use.</summary>
+public class ServerBusyException : Exception
+{
+    public ServerBusyException() : base("Python engine busy") { }
+}
+
 public class PythonBridgeService
 {
+    // The Pi has 4 cores: at most 2 Python runs at once, a request waits up to 20s
+    // for a slot, and any single run is killed after 90s.
+    private static readonly SemaphoreSlim Slots = new(2, 2);
+    private static readonly TimeSpan SlotWait = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan RunTimeout = TimeSpan.FromSeconds(90);
+
     private readonly IMemoryCache _cache;
     private readonly ILogger<PythonBridgeService> _log;
     private readonly string _pythonPath;
@@ -41,7 +53,7 @@ public class PythonBridgeService
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower })
             ?? throw new InvalidOperationException("Empty response from quant engine");
 
-        _cache.Set(cacheKey, response, TimeSpan.FromHours(24));
+        _cache.Set(cacheKey, response, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(24) });
         return response;
     }
 
@@ -81,44 +93,66 @@ public class PythonBridgeService
             Actual:     null
         )).ToList();
 
-        _cache.Set(cacheKey, events, TimeSpan.FromHours(6));
+        _cache.Set(cacheKey, events, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(6) });
         return events;
     }
 
     // ── Shared Python runner ──────────────────────────────────────────────────
     private async Task<string> RunPythonAsync(string scriptPath, string stdinData, CancellationToken ct)
     {
-        var psi = new ProcessStartInfo
-        {
-            FileName               = _pythonPath,
-            Arguments              = $"\"{scriptPath}\"",
-            RedirectStandardInput  = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError  = true,
-            UseShellExecute        = false,
-            CreateNoWindow         = true,
-        };
-
         if (!File.Exists(scriptPath))
             throw new InvalidOperationException($"Python script not found: {scriptPath}");
 
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start Python");
-        await proc.StandardInput.WriteLineAsync(stdinData);
-        proc.StandardInput.Close();
-
-        // Read both streams concurrently so a chatty stderr can't block the process.
-        var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
-        var stderrTask = proc.StandardError.ReadToEndAsync(ct);
-        await proc.WaitForExitAsync(ct);
-        var stdout = await stdoutTask;
-        var stderr = await stderrTask;
-
-        if (proc.ExitCode != 0)
+        if (!await Slots.WaitAsync(SlotWait, ct))
+            throw new ServerBusyException();
+        try
         {
-            _log.LogError("Python error [{Script}]: {Err}", scriptPath, stderr);
-            var name = Path.GetFileNameWithoutExtension(scriptPath);
-            throw new InvalidOperationException($"{name} failed: {stderr.Trim()}");
+            var psi = new ProcessStartInfo
+            {
+                FileName               = _pythonPath,
+                RedirectStandardInput  = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError  = true,
+                UseShellExecute        = false,
+                CreateNoWindow         = true,
+            };
+            psi.ArgumentList.Add(scriptPath);   // passed as one argument, never through a shell
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(RunTimeout);
+
+            using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start Python");
+            try
+            {
+                await proc.StandardInput.WriteLineAsync(stdinData);
+                proc.StandardInput.Close();
+
+                // Read both streams concurrently so a chatty stderr can't block the process.
+                var stdoutTask = proc.StandardOutput.ReadToEndAsync(timeout.Token);
+                var stderrTask = proc.StandardError.ReadToEndAsync(timeout.Token);
+                await proc.WaitForExitAsync(timeout.Token);
+                var stdout = await stdoutTask;
+                var stderr = await stderrTask;
+
+                if (proc.ExitCode != 0)
+                {
+                    _log.LogError("Python error [{Script}]: {Err}", scriptPath, stderr);
+                    var name = Path.GetFileNameWithoutExtension(scriptPath);
+                    throw new InvalidOperationException($"{name} failed (exit {proc.ExitCode})");
+                }
+                return stdout;
+            }
+            catch (OperationCanceledException)
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { /* already gone */ }
+                if (!ct.IsCancellationRequested)
+                    _log.LogWarning("Python run timed out after {Secs}s [{Script}]", RunTimeout.TotalSeconds, scriptPath);
+                throw;
+            }
         }
-        return stdout;
+        finally
+        {
+            Slots.Release();
+        }
     }
 }
